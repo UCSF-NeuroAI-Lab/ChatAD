@@ -1,188 +1,214 @@
-# ChatAD - Document Crawling & Curation for AI Agents
+# ChatAD
 
-Comprehensive web crawler and document curator for ADNI and other research websites. Extracts, organizes, and prepares documents for AI agent consumption.
+An MCP (Model Context Protocol) server that gives AI assistants access to the full corpus of ADNI (Alzheimer's Disease Neuroimaging Initiative) documentation. Ask ChatGPT, Claude, or any MCP-compatible client questions about ADNI protocols, data sharing policies, MRI/PET procedures, consent forms, and more — and get answers grounded in the official documents, with citations.
 
-## Project Structure
+## How it works
+
+```
+                                         ┌─────────────────────────────┐
+                                         │  AI Client (ChatGPT, etc.) │
+                                         └─────────────┬──────────────┘
+                                                       │ MCP protocol
+                                                       │ (streamable HTTP)
+                                                       ▼
+┌──────────────┐     ┌──────────────┐     ┌─────────────────────────────┐
+│ ADNI Website │────▶│  Crawl +     │────▶│       MCP Server            │
+│ (PDFs, docs) │     │  Index       │     │  ┌───────────────────────┐  │
+└──────────────┘     │              │     │  │ search_docs (semantic)│  │
+                     │  1. Crawl    │     │  │ fetch_pdf (full text) │  │
+                     │  2. Curate   │     │  │ list_categories       │  │
+                     │  3. Extract  │     │  └───────────┬───────────┘  │
+                     │  4. Embed    │     │              │              │
+                     └──────────────┘     │  ┌───────────▼───────────┐  │
+                                          │  │   ChromaDB (vectors)  │  │
+                                          │  │  1,963 chunks from    │  │
+                                          │  │  296 ADNI PDFs        │  │
+                                          │  └───────────────────────┘  │
+                                          └─────────────────────────────┘
+```
+
+## Quick start
+
+```bash
+# 1. Install dependencies
+uv sync
+
+# 2. Build the vector index (downloads and indexes all ADNI PDFs)
+uv run python crawlers/build_index.py
+
+# 3. Start the server
+chatad                    # if you set up the alias
+# or
+./start_chatad.sh         # starts server + ngrok tunnel
+# or
+uv run python mcp_server/http_server.py   # local only, no tunnel
+```
+
+The server starts on `http://localhost:8000/mcp`. To use with ChatGPT, expose it via ngrok and add the URL as an MCP connector.
+
+## Project structure
 
 ```
 ChatAD/
-├── crawlers/              # Crawler scripts for different websites
-│   ├── adni.py           # ADNI website exhaustive crawler
-│   └── adni_curate.py    # ADNI document curator (organizes by structure)
-├── results/              # Final curated outputs ready for AI agents
-│   └── adni.json        # ADNI documents organized by category (curated)
-├── data/                 # Intermediate raw crawl data
-│   └── adni_raw.json    # Raw crawl output from adni.py (uncurated)
-├── .env                  # Environment variables (FIRECRAWL_API_KEY)
-├── env.example           # Example environment file
-└── README.md             # This file
+├── mcp_server/
+│   ├── server.py            # MCP server — tools, resources, ChromaDB queries
+│   └── http_server.py       # HTTP entry point (streamable HTTP transport)
+├── crawlers/
+│   ├── adni.py              # Step 1: Crawl ADNI website via Firecrawl API
+│   ├── adni_curate.py       # Step 2: Organize documents by category
+│   └── build_index.py       # Step 3: Extract PDFs, chunk, embed into ChromaDB
+├── results/
+│   └── adni.json            # Curated document catalog (302 documents by category)
+├── data/
+│   ├── adni_raw.json        # Raw crawl output (331 documents)
+│   ├── pdf_cache/           # Extracted PDF text (cached, gitignored)
+│   └── chroma_db/           # Vector index (gitignored, rebuilt by build_index.py)
+├── start_chatad.sh          # Launch server + ngrok tunnel
+├── start_http_server.sh     # Launch server only
+└── pyproject.toml           # Dependencies
 ```
 
-## Data Flow
+## Pipeline
 
-```
-CRAWL PHASE (crawlers/adni.py)
-    ↓
-Raw output: data/adni_raw.json (331 documents, site structure preserved, includes meeting notes)
-    ↓
-CURATION PHASE (crawlers/adni_curate.py)
-    ↓
-Final output: results/adni.json (290 documents, organized by category, cleaned)
-```
+The system has three phases: **crawl**, **curate**, and **index**. These run offline to build the data. The MCP server then serves it at runtime.
 
-## Quick Start
+### Phase 1: Crawl (`crawlers/adni.py`)
 
-### 1. Setup
+Uses the [Firecrawl API](https://firecrawl.dev) to exhaustively crawl the ADNI website at `https://adni.loni.usc.edu`:
+
+1. **Map** the entire site (~800 pages discovered)
+2. **Scrape** key documentation pages and extract markdown
+3. **Parse** markdown to find all document links (PDFs, DOCX, DOC) with their link text
+4. **Deduplicate** and filter out publications
+5. **Output** `data/adni_raw.json` — 331 documents with URLs, titles, and file types
 
 ```bash
-# Install dependencies
-uv sync
-
-# Copy and configure environment
-cp env.example .env
-# Edit .env and add your FIRECRAWL_API_KEY
-```
-
-### 2. Crawl ADNI Website
-
-```bash
-# Exhaustively crawl ADNI and extract all documents
 uv run python crawlers/adni.py
-
-# Output: data/adni_raw.json (217KB)
-# Contains 331 documents with titles extracted from website link text
+# Requires FIRECRAWL_API_KEY in .env
+# Cost: ~60 Firecrawl credits
 ```
 
-### 3. Curate Documents
+### Phase 2: Curate (`crawlers/adni_curate.py`)
+
+Organizes the raw crawl output into a structured catalog:
+
+1. **Match** documents against the ADNI website's documentation structure
+2. **Categorize** into MRI Protocols, PET Protocols, Clinical Protocols, Consent Forms, Policies & Procedures, Biospecimen Protocols
+3. **Skip** meeting notes and non-document content
+4. **Output** `results/adni.json` — 302 documents organized hierarchically
 
 ```bash
-# Organize documents by ADNI website structure
-# Removes meeting notes, categorizes into MRI/PET/Clinical/etc.
 uv run python crawlers/adni_curate.py
-
-# Output: results/adni.json (ready for AI agents)
-# Contains 290 curated documents organized by category
 ```
 
-## Output Structure
+### Phase 3: Index (`crawlers/build_index.py`)
 
-### `data/adni_raw.json` (Uncurated)
+Builds the semantic search index that powers the MCP server:
 
-Raw crawl output with all discovered documents:
+1. **Download** all 302 PDFs (with caching in `data/pdf_cache/`)
+2. **Extract** text from each PDF using PyPDF2
+3. **Chunk** into overlapping segments (~800 words, 150-word overlap)
+4. **Embed** using `all-MiniLM-L6-v2` via sentence-transformers (runs locally, no API key)
+5. **Store** in ChromaDB persistent collection at `data/chroma_db/`
+
+```bash
+uv run python crawlers/build_index.py
+# Downloads ~300 PDFs on first run (cached afterwards)
+# Generates embeddings for ~1,963 chunks
+# Takes ~2 minutes first time, ~10 seconds on subsequent runs (PDFs cached)
+```
+
+## MCP server
+
+The server exposes three tools and five resources over the MCP protocol.
+
+### Tools
+
+| Tool | Description |
+|------|-------------|
+| `search_docs(query, top_k=8)` | Semantic search across all ADNI document content. Returns the most relevant passages with source URLs. This is the primary tool — it answers most questions in a single call. |
+| `fetch_pdf(url)` | Download and extract full text from a specific ADNI PDF. Use when `search_docs` passages aren't enough and you need the complete document. |
+| `list_categories()` | List all document categories (MRI Protocols, PET Protocols, etc.) with counts and subcategories. |
+
+### Resources
+
+| Resource URI | Description |
+|-------------|-------------|
+| `adni://catalog` | Complete document catalog as JSON |
+| `adni://mri-protocols` | MRI protocol documents |
+| `adni://pet-protocols` | PET protocol documents |
+| `adni://clinical-protocols` | Clinical protocol documents |
+| `adni://consent-forms` | Consent form documents |
+
+### Transport
+
+The server supports two transports:
+
+- **Streamable HTTP** (default for `http_server.py`) — required by ChatGPT and modern MCP clients. Endpoint: `/mcp`
+- **stdio** (default for `server.py`) — for local clients like Cursor IDE
+
+## Connecting to ChatGPT
+
+1. Start the server with ngrok:
+   ```bash
+   ./start_chatad.sh
+   ```
+
+2. In ChatGPT, go to **Settings > MCP Servers > Add**
+
+3. Configure:
+   - **Name**: ChatAD
+   - **MCP Server URL**: `https://chatad.ngrok.app/mcp`
+   - **Authentication**: No Auth
+
+4. Start a new chat and ask any ADNI question. ChatGPT will call `search_docs` to find relevant passages and answer with citations.
+
+## Connecting to Cursor
+
+Add to your Cursor MCP settings (`.cursor/mcp.json`):
 
 ```json
 {
-  "metadata": {
-    "total_links": 1115,
-    "documents_count": 331,
-    "pages_count": 784,
-    "publications_filtered": 26
-  },
-  "documents": [
-    {
-      "url": "https://adni.loni.usc.edu/wp-content/themes/...",
-      "title": "ADNI3 Sample Telephone Visit ICF v3.0 20210105 clean.pdf",
-      "file_extension": "pdf",
-      "ai_title": "ADNI3 Sample Telephone Visit ICF v3.0",
-      "ai_description": "ADNI Document: ADNI3 Sample Telephone Visit ICF v3.0",
-      "enhanced": true
+  "mcpServers": {
+    "adni-docs": {
+      "command": "uv",
+      "args": ["run", "python", "mcp_server/server.py"],
+      "cwd": "/path/to/ChatAD"
     }
-  ]
-}
-```
-
-### `results/adni.json` (Curated)
-
-Hierarchically organized with meeting notes removed:
-
-```json
-{
-  "metadata": {
-    "total_documents": 331,
-    "organized_documents": 290,
-    "skipped_documents": 41,
-    "source": "ADNI website structure"
-  },
-  "documents_by_category": {
-    "MRI Protocols": {
-      "General": [...],
-      "ADNI3": [...],
-      "ADNI2/GO": [...],
-      "ADNI1": [...]
-    },
-    "PET Protocols": {...},
-    "Clinical Protocols": {...},
-    "Consent Forms": {...},
-    "Policies and Procedures": {...},
-    "Biospecimen Protocols": {...}
-  },
-  "uncategorized": {
-    "documents": [...],
-    "count": 0
-  },
-  "skipped": {
-    "documents": [...],  # Meeting notes, etc.
-    "count": 41
   }
 }
 ```
 
-## Architecture
+## Environment variables
 
-### Crawler Flow (`adni.py`)
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `FIRECRAWL_API_KEY` | Only for crawling | API key from [firecrawl.dev](https://firecrawl.dev) |
+| `PORT` | No | Server port (default: 8000) |
 
-1. **Map entire site** → Discover 800+ pages using Firecrawl MAP endpoint
-2. **Scrape key pages** → Extract markdown from documentation pages  
-3. **Parse markdown** → Extract document links with their link text
-4. **Deduplicate** → Remove duplicates and publications
-5. **Categorize** → Auto-categorize by document properties
-6. **Output** → `data/adni_raw.json` (uncurated)
+## Dependencies
 
-### Curation Flow (`adni_curate.py`)
+- `mcp` — Model Context Protocol SDK
+- `chromadb` — Vector database for semantic search
+- `sentence-transformers` — Local embedding model (`all-MiniLM-L6-v2`)
+- `PyPDF2` — PDF text extraction
+- `requests` — HTTP client for PDF downloads
+- `firecrawl-py` — Web crawling API (only needed for re-crawling)
+- `uvicorn` / `fastapi` — HTTP server
 
-1. **Load raw crawl** → Read `data/adni_raw.json`
-2. **Match structure** → Map against ADNI website documentation structure
-3. **Skip unwanted** → Remove meeting notes and non-document content
-4. **Organize** → Create hierarchical structure by category
-5. **Output** → `results/adni.json` (curated for AI agents)
+## Rebuilding the index
 
-## Extensibility
-
-To add crawlers for other websites:
-
-1. Create `crawlers/{site}.py` (e.g., `crawlers/clinicaltrials.py`)
-2. Implement exhaustive crawling using Firecrawl
-3. Extract meaningful titles/descriptions from website
-4. Output to `data/{site}_raw.json`
-5. Create `crawlers/{site}_curate.py` for organization
-6. Output final result to `results/{site}.json`
-
-## API Usage
-
-Uses **Firecrawl API** for efficient web crawling:
-- `MAP endpoint`: Discover all site pages (~1 credit per domain)
-- `SCRAPE endpoint`: Extract content with markdown (~1 credit per page)
-- Link text extraction: Uses markdown parsing, no extra credits
-
-**Estimated cost for ADNI:**
-- Map: 1 credit
-- Scrape 59 key pages: 59 credits  
-- Total: ~60 credits for complete ADNI document corpus
-
-## Environment Variables
+If ADNI publishes new documents:
 
 ```bash
-FIRECRAWL_API_KEY=your_api_key_here
+# Re-crawl the website
+uv run python crawlers/adni.py
+
+# Re-curate the catalog
+uv run python crawlers/adni_curate.py
+
+# Rebuild the vector index
+uv run python crawlers/build_index.py
+
+# Restart the server
 ```
-
-Get API key from [firecrawl.dev](https://firecrawl.dev)
-
-## Notes
-
-- ✅ Removes duplicates automatically
-- ✅ Filters out publications
-- ✅ Uses website link text for AI-friendly titles
-- ✅ Parallel processing for efficiency
-- ✅ Two-step process: crawl → curate
-- ✅ Scalable architecture for multiple data sources
-- ✅ Preserves raw results for inspection/debugging
