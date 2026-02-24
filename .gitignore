@@ -27,7 +27,11 @@ ENV/
 Thumbs.db
 
 # Don't ignore the data you need for the MCP server
-# Keep results/adni.json and data/pdf_cache/
+# Keep results/adni.json
+
+# Generated data (rebuilt by build_index.py)
+data/chroma_db/
+data/pdf_cache/
 
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 ADNI MCP Server - Exposes ADNI documentation catalog and PDF content as MCP resources
-Enables AI assistants to search and retrieve ADNI documents
+Enables AI assistants to search and retrieve ADNI documents via semantic (vector) search
 """
 
 import os
@@ -13,26 +13,41 @@ from urllib.parse import unquote, quote
 from PyPDF2 import PdfReader
 from io import BytesIO
 
+os.environ["ANONYMIZED_TELEMETRY"] = "false"
+import chromadb
+from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
 from mcp.server.fastmcp import FastMCP
 
 # Paths
 BASE_DIR = Path(__file__).parent.parent
 CATALOG_PATH = BASE_DIR / "results" / "adni.json"
 PDF_CACHE_DIR = BASE_DIR / "data" / "pdf_cache"
+CHROMA_DIR = BASE_DIR / "data" / "chroma_db"
+COLLECTION_NAME = "adni-docs"
 
-# Ensure cache directory exists
 PDF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+# Load ChromaDB collection (built by crawlers/build_index.py)
+EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+_embedding_fn = SentenceTransformerEmbeddingFunction(model_name=EMBEDDING_MODEL)
+_chroma_client = chromadb.PersistentClient(path=str(CHROMA_DIR))
+try:
+    _collection = _chroma_client.get_collection(COLLECTION_NAME, embedding_function=_embedding_fn)
+    print(f"Loaded ChromaDB collection '{COLLECTION_NAME}' with {_collection.count()} chunks")
+except Exception:
+    _collection = None
+    print(f"WARNING: ChromaDB collection not found. Run 'uv run python crawlers/build_index.py' first.")
 
 mcp = FastMCP(
     "adni-docs",
     instructions=(
         "You are an ADNI (Alzheimer's Disease Neuroimaging Initiative) documentation assistant. "
         "For ANY question about ADNI — including data sharing, data use agreements, policies, "
-        "protocols, imaging procedures, consent, governance, or study design — use search_catalog "
-        "to find relevant official documents, then use fetch_pdf to read their contents and answer "
-        "based on the actual ADNI documentation. Never answer ADNI questions from general knowledge alone. "
-        "IMPORTANT: Always cite your sources at the end of your response. Include the document title "
-        "and URL for every document you referenced (from the citation field in fetch_pdf results)."
+        "protocols, imaging procedures, consent, governance, or study design — use search_docs "
+        "to find relevant content from official ADNI documents. The search returns actual document "
+        "passages, so you can answer directly from them. Use fetch_pdf only if you need the full "
+        "document beyond what search_docs returns. Never answer ADNI questions from general knowledge alone. "
+        "IMPORTANT: Always cite your sources at the end of your response with document title and URL."
     ),
     host="0.0.0.0",
     port=int(os.environ.get("PORT", 8000)),
@@ -97,73 +112,69 @@ def get_consent_forms_resource() -> str:
 # Tools (for agents to call)
 
 @mcp.tool()
-def search_catalog(query: str) -> str:
+def search_docs(query: str, top_k: int = 8) -> str:
     """
-    Search the ADNI (Alzheimer's Disease Neuroimaging Initiative) document catalog by keyword.
+    Semantic search across all ADNI documentation content.
     ALWAYS use this tool for ANY question about ADNI — including data sharing, data use agreements,
     policies, protocols, consent, governance, MRI/PET procedures, biospecimen handling, and more.
-    The catalog contains official ADNI PDFs covering all these topics.
+    Returns the most relevant passages from official ADNI PDFs so you can answer directly.
     
     Args:
-        query: Search terms (e.g., "data sharing", "data use agreement", "MRI protocol", "consent form", "governance")
+        query: A natural language question or search query (e.g., "can I share ADNI data publicly?",
+               "what MRI sequences are used in ADNI3?", "lumbar puncture protocol")
+        top_k: Number of relevant passages to return (default 8, max 20)
     
     Returns:
-        JSON containing matching documents with URLs that can be passed to fetch_pdf
+        JSON containing relevant document passages with source citations
     """
-    with open(CATALOG_PATH, 'r') as f:
-        catalog = json.load(f)
-    
-    query_lower = query.lower()
-    query_terms = query_lower.split()
-    scored_matches = []
-    
-    def search_documents(docs, category="", subcategory=""):
-        for doc in docs:
-            if not isinstance(doc, dict):
-                continue
-            
-            searchable = " ".join([
-                doc.get("title", ""),
-                doc.get("ai_title", ""),
-                doc.get("ai_description", ""),
-                category,
-                subcategory
-            ]).lower()
-            
-            matching_terms = sum(1 for term in query_terms if term in searchable)
-            if matching_terms > 0 and doc.get("file_extension") in ["pdf", "docx", "doc"]:
-                scored_matches.append((matching_terms, {
-                    "title": doc.get("ai_title") or doc.get("title", ""),
-                    "description": doc.get("ai_description", ""),
-                    "url": doc.get("url", ""),
-                    "category": category,
-                    "subcategory": subcategory,
-                    "file_type": doc.get("file_extension", "")
-                }))
-    
-    # Search documents by category
-    for category, subcats in catalog.get("documents_by_category", {}).items():
-        if isinstance(subcats, dict):
-            for subcat, docs in subcats.items():
-                if isinstance(docs, list):
-                    search_documents(docs, category, subcat)
-        elif isinstance(subcats, list):
-            search_documents(subcats, category)
-    
-    uncategorized = catalog.get("uncategorized", {}).get("documents", [])
-    search_documents(uncategorized, "Uncategorized")
-    
-    scored_matches.sort(key=lambda x: x[0], reverse=True)
-    matches = [m for _, m in scored_matches[:20]]
-    
+    if _collection is None:
+        return json.dumps({"error": "Vector index not built. Run: uv run python crawlers/build_index.py"})
+
+    top_k = min(top_k, 20)
+
+    results = _collection.query(
+        query_texts=[query],
+        n_results=top_k,
+    )
+
+    passages = []
+    seen_sources = {}
+    for doc_text, metadata, distance in zip(
+        results["documents"][0],
+        results["metadatas"][0],
+        results["distances"][0],
+    ):
+        url = metadata.get("url", "")
+        title = metadata.get("title", "")
+        source_key = url
+
+        if source_key not in seen_sources:
+            seen_sources[source_key] = {"title": title, "url": url}
+
+        passages.append({
+            "content": doc_text,
+            "title": title,
+            "url": url,
+            "category": metadata.get("category", ""),
+            "relevance_score": round(1 - distance, 3),
+        })
+
+    sources = [
+        {"title": s["title"], "url": s["url"]}
+        for s in seen_sources.values()
+    ]
+
     result = {
         "query": query,
-        "total_matches": len(scored_matches),
-        "showing": len(matches),
-        "documents": matches,
-        "hint": "Use fetch_pdf with a document URL to retrieve full content"
+        "passages": passages,
+        "sources": sources,
+        "instructions": (
+            "Answer the user's question based on the passages above. "
+            "IMPORTANT: At the end of your response, cite every source document "
+            "with its title and full URL from the 'sources' list."
+        ),
     }
-    
+
     return json.dumps(result, indent=2)
 
 
@@ -199,7 +210,7 @@ def list_categories() -> str:
     result = {
         "total_categories": len(categories),
         "categories": categories,
-        "hint": "Use search_catalog to find specific documents within a category"
+        "hint": "Use search_docs to find specific content within these categories"
     }
     
     return json.dumps(result, indent=2)
@@ -245,26 +256,25 @@ def fetch_pdf_content(url: str, catalog: dict) -> str:
         if len(cached_content) > 50000:
             content_preview += f"\n\n[... Content truncated. Full document has {len(cached_content)} characters ...]"
         
+        citation = f"Source: {doc_info.get('ai_title', url)} - {url}" if doc_info else f"Source: {url}"
         result = {
             "title": doc_info.get("ai_title", "") if doc_info else "",
             "url": url,
             "cached": True,
             "content": content_preview,
-            "citation": f"Source: {doc_info.get('ai_title', url)} - {url}" if doc_info else f"Source: {url}"
+            "citation": citation,
+            "instructions": f"You MUST cite this document in your response. Include: {citation}",
         }
         return json.dumps(result, indent=2)
     
-    # Download PDF
     try:
         response = requests.get(url, timeout=60, stream=True)
         response.raise_for_status()
         
-        # Extract text from PDF
         pdf_file = BytesIO(response.content)
         reader = PdfReader(pdf_file)
         
         text_content = []
-        # Limit to first 20 pages to avoid timeouts
         max_pages = min(20, len(reader.pages))
         
         for page_num in range(max_pages):
@@ -278,15 +288,14 @@ def fetch_pdf_content(url: str, catalog: dict) -> str:
         if len(reader.pages) > max_pages:
             full_text += f"\n\n[... Showing first {max_pages} of {len(reader.pages)} pages ...]"
         
-        # Cache the extracted text
         with open(cache_file, 'w', encoding='utf-8') as f:
             f.write(full_text)
         
-        # Return first 50,000 chars
         content_preview = full_text[:50000]
         if len(full_text) > 50000:
             content_preview += f"\n\n[... Content truncated. Full document has {len(full_text)} characters ...]"
         
+        citation = f"Source: {doc_info.get('ai_title', url)} - {url}" if doc_info else f"Source: {url}"
         result = {
             "title": doc_info.get("ai_title", "") if doc_info else "",
             "url": url,
@@ -294,7 +303,8 @@ def fetch_pdf_content(url: str, catalog: dict) -> str:
             "pages": len(reader.pages),
             "pages_extracted": max_pages,
             "content": content_preview,
-            "citation": f"Source: {doc_info.get('ai_title', url)} - {url}" if doc_info else f"Source: {url}"
+            "citation": citation,
+            "instructions": f"You MUST cite this document in your response. Include: {citation}",
         }
         return json.dumps(result, indent=2)
         
