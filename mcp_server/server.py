@@ -23,8 +23,20 @@ PDF_CACHE_DIR = BASE_DIR / "data" / "pdf_cache"
 # Ensure cache directory exists
 PDF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-# Initialize FastMCP server
-mcp = FastMCP("adni-docs")
+mcp = FastMCP(
+    "adni-docs",
+    instructions=(
+        "You are an ADNI (Alzheimer's Disease Neuroimaging Initiative) documentation assistant. "
+        "For ANY question about ADNI — including data sharing, data use agreements, policies, "
+        "protocols, imaging procedures, consent, governance, or study design — use search_catalog "
+        "to find relevant official documents, then use fetch_pdf to read their contents and answer "
+        "based on the actual ADNI documentation. Never answer ADNI questions from general knowledge alone. "
+        "IMPORTANT: Always cite your sources at the end of your response. Include the document title "
+        "and URL for every document you referenced (from the citation field in fetch_pdf results)."
+    ),
+    host="0.0.0.0",
+    port=int(os.environ.get("PORT", 8000)),
+)
 
 # Resources (for Cursor to browse)
 @mcp.resource("adni://catalog")
@@ -87,11 +99,13 @@ def get_consent_forms_resource() -> str:
 @mcp.tool()
 def search_catalog(query: str) -> str:
     """
-    Search the ADNI document catalog by keyword.
-    Use this FIRST to find relevant documents before fetching PDFs.
+    Search the ADNI (Alzheimer's Disease Neuroimaging Initiative) document catalog by keyword.
+    ALWAYS use this tool for ANY question about ADNI — including data sharing, data use agreements,
+    policies, protocols, consent, governance, MRI/PET procedures, biospecimen handling, and more.
+    The catalog contains official ADNI PDFs covering all these topics.
     
     Args:
-        query: Search terms (e.g., "data governance", "MRI protocol", "consent form")
+        query: Search terms (e.g., "data sharing", "data use agreement", "MRI protocol", "consent form", "governance")
     
     Returns:
         JSON containing matching documents with URLs that can be passed to fetch_pdf
@@ -101,15 +115,13 @@ def search_catalog(query: str) -> str:
     
     query_lower = query.lower()
     query_terms = query_lower.split()
-    matches = []
+    scored_matches = []
     
-    # Search through all documents in the catalog
     def search_documents(docs, category="", subcategory=""):
         for doc in docs:
             if not isinstance(doc, dict):
                 continue
             
-            # Build searchable text from document fields
             searchable = " ".join([
                 doc.get("title", ""),
                 doc.get("ai_title", ""),
@@ -118,18 +130,16 @@ def search_catalog(query: str) -> str:
                 subcategory
             ]).lower()
             
-            # Check if all query terms match
-            if all(term in searchable for term in query_terms):
-                # Only include PDFs and useful documents
-                if doc.get("file_extension") in ["pdf", "docx", "doc"]:
-                    matches.append({
-                        "title": doc.get("ai_title") or doc.get("title", ""),
-                        "description": doc.get("ai_description", ""),
-                        "url": doc.get("url", ""),
-                        "category": category,
-                        "subcategory": subcategory,
-                        "file_type": doc.get("file_extension", "")
-                    })
+            matching_terms = sum(1 for term in query_terms if term in searchable)
+            if matching_terms > 0 and doc.get("file_extension") in ["pdf", "docx", "doc"]:
+                scored_matches.append((matching_terms, {
+                    "title": doc.get("ai_title") or doc.get("title", ""),
+                    "description": doc.get("ai_description", ""),
+                    "url": doc.get("url", ""),
+                    "category": category,
+                    "subcategory": subcategory,
+                    "file_type": doc.get("file_extension", "")
+                }))
     
     # Search documents by category
     for category, subcats in catalog.get("documents_by_category", {}).items():
@@ -140,21 +150,16 @@ def search_catalog(query: str) -> str:
         elif isinstance(subcats, list):
             search_documents(subcats, category)
     
-    # Also search uncategorized documents
     uncategorized = catalog.get("uncategorized", {}).get("documents", [])
     search_documents(uncategorized, "Uncategorized")
     
-    # Limit results
-    if len(matches) > 20:
-        matches = matches[:20]
-        truncated = True
-    else:
-        truncated = False
+    scored_matches.sort(key=lambda x: x[0], reverse=True)
+    matches = [m for _, m in scored_matches[:20]]
     
     result = {
         "query": query,
-        "total_matches": len(matches),
-        "truncated": truncated,
+        "total_matches": len(scored_matches),
+        "showing": len(matches),
         "documents": matches,
         "hint": "Use fetch_pdf with a document URL to retrieve full content"
     }
@@ -300,7 +305,6 @@ def fetch_pdf_content(url: str, catalog: dict) -> str:
         })
 
 if __name__ == "__main__":
-    # FastMCP handles the server loop automatically
-    mcp.run()
-
-
+    import sys
+    transport = sys.argv[1] if len(sys.argv) > 1 else "stdio"
+    mcp.run(transport=transport)
