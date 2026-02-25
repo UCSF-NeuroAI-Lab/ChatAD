@@ -62,9 +62,12 @@ ChatAD/
 ├── data/
 │   ├── adni_raw.json        # Raw crawl output (331 documents)
 │   ├── pdf_cache/           # Extracted PDF text (cached, gitignored)
-│   └── chroma_db/           # Vector index (gitignored, rebuilt by build_index.py)
-├── start_chatad.sh          # Launch server + ngrok tunnel
-├── start_http_server.sh     # Launch server only
+│   └── chroma_db/           # Vector index (committed, rebuilt by build_index.py when needed)
+├── Dockerfile               # Production container (Railway / any cloud)
+├── railway.json             # Railway deployment config
+├── Procfile                 # Process definition for PaaS platforms
+├── start_chatad.sh          # Launch server + ngrok tunnel (local dev)
+├── start_http_server.sh     # Launch server only (local dev)
 └── pyproject.toml           # Dependencies
 ```
 
@@ -147,9 +150,40 @@ The server supports two transports:
 - **Streamable HTTP** (default for `http_server.py`) — required by ChatGPT and modern MCP clients. Endpoint: `/mcp`
 - **stdio** (default for `server.py`) — for local clients like Cursor IDE
 
+## Cloud deployment (Railway)
+
+Deploy to Railway for a permanent public URL — no ngrok required.
+
+### First-time setup
+
+```bash
+# Install Railway CLI
+npm i -g @railway/cli
+
+# Login and create project
+railway login
+railway init
+
+# Deploy
+railway up
+```
+
+Railway will build the Docker image and start the server. The ChromaDB vector index is committed to the repo, so there is no need to rebuild it during deployment. The `Dockerfile` and `railway.json` are already configured.
+
+### After deployment
+
+1. In Railway dashboard, go to your service **Settings > Networking > Generate Domain** to get a public URL (e.g. `chatad.up.railway.app`)
+2. Use `https://<your-domain>/mcp` as the MCP endpoint
+
+Subsequent deploys (`railway up` or git push if you connect your repo) are fast — just code + index copied into the image.
+
+### Custom domain (optional)
+
+In Railway **Settings > Networking > Custom Domain**, add your own domain (e.g. `mcp.yourdomain.com`) and configure the DNS CNAME as instructed.
+
 ## Connecting to ChatGPT
 
-1. Start the server with ngrok:
+1. Deploy to Railway (see above), or start locally with ngrok:
    ```bash
    ./start_chatad.sh
    ```
@@ -158,7 +192,7 @@ The server supports two transports:
 
 3. Configure:
    - **Name**: ChatAD
-   - **MCP Server URL**: `https://chatad.ngrok.app/mcp`
+   - **MCP Server URL**: `https://<your-railway-domain>/mcp` (or `https://chatad.ngrok.app/mcp` for local)
    - **Authentication**: No Auth
 
 4. Start a new chat and ask any ADNI question. ChatGPT will call `search_docs` to find relevant passages and answer with citations.
