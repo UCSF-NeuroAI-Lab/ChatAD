@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-ADNI MCP Server - Exposes ADNI documentation catalog and PDF content as MCP resources
-Enables AI assistants to search and retrieve ADNI documents via semantic (vector) search
+ChatAD MCP Server - Alzheimer's Disease research assistant
+Exposes ADNI documentation and the ADDI dataset catalogue as MCP tools/resources.
+Enables AI assistants to search ADNI documents and discover ADDI datasets via semantic search.
 """
 
 import os
@@ -21,33 +22,45 @@ from mcp.server.fastmcp import FastMCP
 # Paths
 BASE_DIR = Path(__file__).parent.parent
 CATALOG_PATH = BASE_DIR / "results" / "adni.json"
+ADDI_DATASETS_PATH = BASE_DIR / "data" / "addi_datasets.json"
 PDF_CACHE_DIR = BASE_DIR / "data" / "pdf_cache"
 CHROMA_DIR = BASE_DIR / "data" / "chroma_db"
-COLLECTION_NAME = "adni-docs"
+ADNI_COLLECTION_NAME = "adni-docs"
+ADDI_COLLECTION_NAME = "addi-datasets"
 
 PDF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-# Load ChromaDB collection (built by crawlers/build_index.py)
+# Load ChromaDB collections
 EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 _embedding_fn = SentenceTransformerEmbeddingFunction(model_name=EMBEDDING_MODEL)
 _chroma_client = chromadb.PersistentClient(path=str(CHROMA_DIR))
+
 try:
-    _collection = _chroma_client.get_collection(COLLECTION_NAME, embedding_function=_embedding_fn)
-    print(f"Loaded ChromaDB collection '{COLLECTION_NAME}' with {_collection.count()} chunks")
+    _collection = _chroma_client.get_collection(ADNI_COLLECTION_NAME, embedding_function=_embedding_fn)
+    print(f"Loaded ChromaDB collection '{ADNI_COLLECTION_NAME}' with {_collection.count()} chunks")
 except Exception:
     _collection = None
-    print(f"WARNING: ChromaDB collection not found. Run 'uv run python crawlers/build_index.py' first.")
+    print(f"WARNING: ADNI collection not found. Run 'uv run python crawlers/build_index.py' first.")
+
+try:
+    _addi_collection = _chroma_client.get_collection(ADDI_COLLECTION_NAME, embedding_function=_embedding_fn)
+    print(f"Loaded ChromaDB collection '{ADDI_COLLECTION_NAME}' with {_addi_collection.count()} datasets")
+except Exception:
+    _addi_collection = None
+    print(f"WARNING: ADDI collection not found. Run 'uv run python crawlers/build_addi_index.py' first.")
 
 mcp = FastMCP(
-    "adni-docs",
+    "chatad",
     instructions=(
-        "You are an ADNI (Alzheimer's Disease Neuroimaging Initiative) documentation assistant. "
-        "For ANY question about ADNI — including data sharing, data use agreements, policies, "
-        "protocols, imaging procedures, consent, governance, or study design — use search_docs "
-        "to find relevant content from official ADNI documents. The search returns actual document "
-        "passages, so you can answer directly from them. Use fetch_pdf only if you need the full "
-        "document beyond what search_docs returns. Never answer ADNI questions from general knowledge alone. "
-        "IMPORTANT: Always cite your sources at the end of your response with document title and URL."
+        "You are an Alzheimer's Disease research assistant with access to two data sources:\n"
+        "1. ADNI Documentation: Official ADNI protocols, policies, consent forms, and procedures. "
+        "Use search_docs for questions about ADNI data sharing, protocols, or governance.\n"
+        "2. ADDI Dataset Catalogue: 322 Alzheimer's and dementia research datasets from the AD Data Initiative. "
+        "Use search_datasets when users want to find datasets for their research (e.g., 'genetics and Alzheimer's', "
+        "'proteomics data', 'longitudinal cohort studies'). Use list_dataset_filters to see what diseases, "
+        "study types, and data types are available.\n"
+        "Always include direct URLs to datasets or documents in your responses. "
+        "IMPORTANT: Always cite your sources at the end of your response."
     ),
     host="0.0.0.0",
     port=int(os.environ.get("PORT", 8000)),
@@ -213,6 +226,168 @@ def list_categories() -> str:
         "hint": "Use search_docs to find specific content within these categories"
     }
     
+    return json.dumps(result, indent=2)
+
+
+@mcp.resource("addi://catalogue")
+def get_addi_catalogue_resource() -> str:
+    """Summary of the ADDI dataset catalogue with counts by disease, study type, and data type"""
+    if not ADDI_DATASETS_PATH.exists():
+        return json.dumps({"error": "ADDI datasets not found. Run the ADDI crawler first."})
+
+    with open(ADDI_DATASETS_PATH, "r") as f:
+        data = json.load(f)
+
+    datasets = data["datasets"]
+    diseases: dict[str, int] = {}
+    study_types: dict[str, int] = {}
+    data_types: dict[str, int] = {}
+
+    for d in datasets:
+        for v in d.get("datasetDiseases", []):
+            diseases[v] = diseases.get(v, 0) + 1
+        for v in d.get("studyTypes", []):
+            study_types[v] = study_types.get(v, 0) + 1
+        for v in d.get("datasetTypes", []):
+            data_types[v] = data_types.get(v, 0) + 1
+
+    summary = {
+        "total_datasets": len(datasets),
+        "diseases": dict(sorted(diseases.items(), key=lambda x: -x[1])),
+        "study_types": dict(sorted(study_types.items(), key=lambda x: -x[1])),
+        "data_types": dict(sorted(data_types.items(), key=lambda x: -x[1])),
+        "hint": "Use search_datasets to find specific datasets matching your research needs",
+    }
+    return json.dumps(summary, indent=2)
+
+
+@mcp.tool()
+def search_datasets(query: str, top_k: int = 10) -> str:
+    """
+    Search the ADDI catalogue of 322 Alzheimer's and dementia research datasets.
+    Use this tool when a user wants to find datasets for their research.
+
+    Args:
+        query: A natural language description of the research topic or data need
+               (e.g., "genetics and Alzheimer's disease", "proteomics blood biomarkers",
+               "longitudinal MCI cohort", "transcriptomics brain tissue")
+        top_k: Number of matching datasets to return (default 10, max 20)
+
+    Returns:
+        JSON with matching datasets including name, URL, description, diseases,
+        study types, data types, participant counts, access info, and contacts
+    """
+    if _addi_collection is None:
+        return json.dumps({"error": "ADDI index not built. Run: uv run python crawlers/build_addi_index.py"})
+
+    top_k = min(top_k, 20)
+
+    results = _addi_collection.query(
+        query_texts=[query],
+        n_results=top_k,
+    )
+
+    datasets = []
+    for metadata, distance in zip(
+        results["metadatas"][0],
+        results["distances"][0],
+    ):
+        dataset_entry = {
+            "name": metadata.get("name", ""),
+            "description": metadata.get("description", ""),
+            "url": metadata.get("url", ""),
+            "relevance_score": round(1 - distance, 3),
+            "diseases": metadata.get("diseases", ""),
+            "study_types": metadata.get("study_types", ""),
+            "data_types": metadata.get("data_types", ""),
+            "biomarkers": metadata.get("biomarkers", ""),
+            "keywords": metadata.get("keywords", ""),
+            "number_of_subjects": metadata.get("number_of_subjects", 0),
+            "number_of_samples": metadata.get("number_of_samples", 0),
+            "sample_types": metadata.get("sample_types", ""),
+            "data_on_humans": metadata.get("data_on_humans", False),
+            "institution": metadata.get("institution", ""),
+            "countries": metadata.get("countries", ""),
+            "publisher_name": metadata.get("publisher_name", ""),
+            "access_level": metadata.get("access_level", ""),
+            "contacts": metadata.get("contacts", ""),
+            "dataset_version": metadata.get("dataset_version", ""),
+            "request_access_url": metadata.get("request_access_url", ""),
+            "learn_more_url": metadata.get("learn_more_url", ""),
+        }
+        datasets.append(dataset_entry)
+
+    result = {
+        "query": query,
+        "total_results": len(datasets),
+        "datasets": datasets,
+        "instructions": (
+            "Present these datasets to the user with their key details. "
+            "ALWAYS include the dataset URL so the user can visit the ADDI catalogue page directly. "
+            "Highlight the most relevant fields for the user's query (e.g., diseases, study types, "
+            "data types, number of subjects). Mention access level and contacts where useful."
+        ),
+    }
+
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+def list_dataset_filters() -> str:
+    """
+    List all available filter values in the ADDI dataset catalogue.
+    Use this to help users understand what diseases, study types, data types,
+    and access levels are available before searching.
+
+    Returns:
+        JSON with filter categories and their values with dataset counts
+    """
+    if not ADDI_DATASETS_PATH.exists():
+        return json.dumps({"error": "ADDI datasets not found. Run the ADDI crawler first."})
+
+    with open(ADDI_DATASETS_PATH, "r") as f:
+        data = json.load(f)
+
+    datasets = data["datasets"]
+    filters: dict[str, dict[str, int]] = {
+        "diseases": {},
+        "study_types": {},
+        "data_types": {},
+        "biomarkers": {},
+        "sample_types": {},
+        "access_levels": {},
+        "countries": {},
+    }
+
+    field_map = {
+        "diseases": "datasetDiseases",
+        "study_types": "studyTypes",
+        "data_types": "datasetTypes",
+        "biomarkers": "bioMarkers",
+        "sample_types": "typeOfSampleFromWhichDataWereDerived",
+        "access_levels": "accessLevel",
+        "countries": "countries",
+    }
+
+    for d in datasets:
+        for filter_name, field_name in field_map.items():
+            value = d.get(field_name)
+            if isinstance(value, list):
+                for v in value:
+                    filters[filter_name][v] = filters[filter_name].get(v, 0) + 1
+            elif isinstance(value, str) and value:
+                filters[filter_name][value] = filters[filter_name].get(value, 0) + 1
+
+    sorted_filters = {}
+    for name, values in filters.items():
+        sorted_filters[name] = dict(sorted(values.items(), key=lambda x: -x[1]))
+
+    result = {
+        "total_datasets": len(datasets),
+        "filters": sorted_filters,
+        "hint": "Use search_datasets with a natural language query to find matching datasets",
+    }
+
     return json.dumps(result, indent=2)
 
 

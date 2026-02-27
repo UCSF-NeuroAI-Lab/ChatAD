@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ChatAD</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --surface: #1a1b26;
+    --border: #2a2b3d;
+    --text: #e1e2e8;
+    --text-muted: #8b8fa3;
+    --accent: #7c8aff;
+    --accent-dim: #3d4270;
+    --user-bg: #2d3056;
+    --assistant-bg: #1e2030;
+    --tool-bg: #1a2332;
+    --tool-border: #2a4a6b;
+    --success: #73daca;
+    --radius: 12px;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  header {
+    padding: 16px 24px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: var(--surface);
+  }
+
+  header h1 {
+    font-size: 20px;
+    font-weight: 600;
+    background: linear-gradient(135deg, var(--accent), var(--success));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  header span {
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+
+  #chat-container {
+    flex: 1;
+    overflow-y: auto;
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .message {
+    max-width: 800px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 16px 20px;
+    border-radius: var(--radius);
+    line-height: 1.6;
+    font-size: 15px;
+  }
+
+  .message.user {
+    background: var(--user-bg);
+    border: 1px solid var(--border);
+  }
+
+  .message.assistant {
+    background: var(--assistant-bg);
+    border: 1px solid var(--border);
+  }
+
+  .message .role {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--text-muted);
+    margin-bottom: 8px;
+    font-weight: 600;
+  }
+
+  .message.user .role { color: var(--accent); }
+  .message.assistant .role { color: var(--success); }
+
+  .message .content a {
+    color: var(--accent);
+    text-decoration: none;
+  }
+  .message .content a:hover { text-decoration: underline; }
+
+  .message .content ul, .message .content ol {
+    padding-left: 20px;
+    margin: 8px 0;
+  }
+
+  .message .content li { margin: 4px 0; }
+
+  .message .content p { margin: 8px 0; }
+  .message .content p:first-child { margin-top: 0; }
+  .message .content p:last-child { margin-bottom: 0; }
+
+  .message .content strong { color: #fff; }
+
+  .message .content h1, .message .content h2, .message .content h3 {
+    margin: 12px 0 8px;
+    color: #fff;
+  }
+  .message .content h3 { font-size: 15px; }
+
+  .message .content code {
+    background: rgba(255,255,255,0.08);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 13px;
+  }
+
+  .message .content pre {
+    background: rgba(0,0,0,0.3);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    margin: 10px 0;
+  }
+
+  .message .content pre code {
+    background: none;
+    padding: 0;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .message .content table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 12px 0;
+    font-size: 14px;
+    overflow-x: auto;
+    display: block;
+  }
+
+  .message .content thead {
+    background: rgba(124,138,255,0.12);
+  }
+
+  .message .content th {
+    padding: 10px 14px;
+    text-align: left;
+    font-weight: 600;
+    color: #fff;
+    border-bottom: 2px solid var(--border);
+    white-space: nowrap;
+  }
+
+  .message .content td {
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+
+  .message .content tr:hover td {
+    background: rgba(255,255,255,0.03);
+  }
+
+  .message .content blockquote {
+    border-left: 3px solid var(--accent);
+    padding: 4px 16px;
+    margin: 10px 0;
+    color: var(--text-muted);
+  }
+
+  .message .content hr {
+    border: none;
+    border-top: 1px solid var(--border);
+    margin: 16px 0;
+  }
+
+  .tool-trace {
+    max-width: 800px;
+    width: 100%;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .tool-trace-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--text-muted);
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 4px;
+  }
+
+  .tool-trace-label .trace-line {
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+
+  .tool-call {
+    background: var(--tool-bg);
+    border: 1px solid var(--tool-border);
+    border-radius: 10px;
+    overflow: hidden;
+    font-size: 13px;
+    transition: border-color 0.2s;
+  }
+
+  .tool-call:hover {
+    border-color: var(--accent);
+  }
+
+  .tool-call-header {
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .tool-call-header .tool-chevron {
+    font-size: 10px;
+    color: var(--text-muted);
+    transition: transform 0.2s;
+    flex-shrink: 0;
+    width: 16px;
+    text-align: center;
+  }
+
+  .tool-call.expanded .tool-chevron {
+    transform: rotate(90deg);
+  }
+
+  .tool-call-header .tool-icon {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    background: linear-gradient(135deg, var(--accent-dim), var(--tool-border));
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+
+  .tool-call-header .tool-name {
+    color: var(--accent);
+    font-weight: 600;
+    font-family: 'SF Mono', Monaco, monospace;
+    font-size: 13px;
+  }
+
+  .tool-call-header .tool-args-summary {
+    color: var(--text-muted);
+    font-family: 'SF Mono', Monaco, monospace;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+
+  .tool-call-header .tool-status {
+    font-size: 11px;
+    color: var(--success);
+    font-weight: 600;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .tool-call-body {
+    display: none;
+    border-top: 1px solid var(--tool-border);
+  }
+
+  .tool-call.expanded .tool-call-body {
+    display: block;
+  }
+
+  .tool-call-section {
+    padding: 10px 14px;
+    border-bottom: 1px solid rgba(42, 74, 107, 0.4);
+  }
+
+  .tool-call-section:last-child {
+    border-bottom: none;
+  }
+
+  .tool-call-section-label {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--text-muted);
+    font-weight: 600;
+    margin-bottom: 6px;
+  }
+
+  .tool-call-section pre {
+    background: rgba(0,0,0,0.25);
+    border-radius: 6px;
+    padding: 10px 12px;
+    font-family: 'SF Mono', Monaco, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text);
+    max-height: 300px;
+    overflow-y: auto;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+  }
+
+  .tool-call-section pre .json-key {
+    color: #7c8aff;
+  }
+
+  .tool-call-section pre .json-string {
+    color: #73daca;
+  }
+
+  .tool-call-section pre .json-number {
+    color: #ff9e64;
+  }
+
+  .tool-call-section pre .json-bool {
+    color: #bb9af7;
+  }
+
+  .tool-call-section pre .json-null {
+    color: #565f89;
+  }
+
+  #input-area {
+    padding: 16px 24px 24px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  #input-wrapper {
+    max-width: 800px;
+    margin: 0 auto;
+    display: flex;
+    gap: 10px;
+  }
+
+  #user-input {
+    flex: 1;
+    padding: 14px 18px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 15px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.2s;
+    resize: none;
+    min-height: 48px;
+    max-height: 150px;
+  }
+
+  #user-input:focus { border-color: var(--accent); }
+
+  #user-input::placeholder { color: var(--text-muted); }
+
+  #send-btn {
+    padding: 14px 24px;
+    border-radius: var(--radius);
+    border: none;
+    background: var(--accent);
+    color: #fff;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 0.2s;
+    white-space: nowrap;
+  }
+
+  #send-btn:hover { opacity: 0.85; }
+  #send-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .loading {
+    max-width: 800px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 16px 20px;
+    color: var(--text-muted);
+    font-size: 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .loading .dots span {
+    animation: blink 1.4s infinite both;
+    font-size: 20px;
+    line-height: 1;
+  }
+  .loading .dots span:nth-child(2) { animation-delay: 0.2s; }
+  .loading .dots span:nth-child(3) { animation-delay: 0.4s; }
+
+  @keyframes blink {
+    0%, 80%, 100% { opacity: 0.2; }
+    40% { opacity: 1; }
+  }
+
+  .welcome {
+    max-width: 800px;
+    width: 100%;
+    margin: 40px auto;
+    text-align: center;
+    color: var(--text-muted);
+  }
+
+  .welcome h2 {
+    font-size: 24px;
+    margin-bottom: 12px;
+    background: linear-gradient(135deg, var(--accent), var(--success));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .welcome p { margin: 6px 0; font-size: 15px; }
+
+  .examples {
+    display: flex;
+    gap: 10px;
+    margin-top: 24px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .example-btn {
+    padding: 10px 16px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 13px;
+    cursor: pointer;
+    transition: border-color 0.2s, background 0.2s;
+  }
+
+  .example-btn:hover {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ChatAD</h1>
+  <span>Neurodegenerative Diseases Research Assistant</span>
+</header>
+
+<div id="chat-container">
+  <div class="welcome">
+    <h2>What would you like to explore?</h2>
+    <p>I can search 322 Alzheimer's datasets from ADDI and ADNI documentation.</p>
+    <div class="examples">
+      <button class="example-btn" onclick="sendExample(this)">Find datasets on genetics and Alzheimer's disease</button>
+      <button class="example-btn" onclick="sendExample(this)">What proteomics datasets are available?</button>
+      <button class="example-btn" onclick="sendExample(this)">What diseases and data types can I filter by?</button>
+      <button class="example-btn" onclick="sendExample(this)">What MRI protocols does ADNI use?</button>
+    </div>
+  </div>
+</div>
+
+<div id="input-area">
+  <div id="input-wrapper">
+    <textarea id="user-input" rows="1" placeholder="Ask about Alzheimer's datasets or ADNI documentation..." onkeydown="handleKey(event)"></textarea>
+    <button id="send-btn" onclick="sendMessage()">Send</button>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script>
+marked.setOptions({
+  breaks: true,
+  gfm: true,
+});
+
+const chatContainer = document.getElementById('chat-container');
+const userInput = document.getElementById('user-input');
+const sendBtn = document.getElementById('send-btn');
+let history = [];
+let isLoading = false;
+
+userInput.addEventListener('input', function() {
+  this.style.height = 'auto';
+  this.style.height = Math.min(this.scrollHeight, 150) + 'px';
+});
+
+function handleKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendMessage();
+  }
+}
+
+function sendExample(btn) {
+  userInput.value = btn.textContent;
+  sendMessage();
+}
+
+function escapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+function renderMarkdown(text) {
+  const renderer = new marked.Renderer();
+  renderer.link = function({ href, title, text }) {
+    const titleAttr = title ? ` title="${title}"` : '';
+    return `<a href="${href}"${titleAttr} target="_blank" rel="noopener">${text}</a>`;
+  };
+  return marked.parse(text, { renderer });
+}
+
+function addMessage(role, content) {
+  const welcome = chatContainer.querySelector('.welcome');
+  if (welcome) welcome.remove();
+
+  const div = document.createElement('div');
+  div.className = `message ${role}`;
+  div.innerHTML = `
+    <div class="role">${role}</div>
+    <div class="content">${role === 'user' ? escapeHtml(content) : renderMarkdown(content)}</div>
+  `;
+  chatContainer.appendChild(div);
+  chatContainer.scrollTop = chatContainer.scrollHeight;
+}
+
+function syntaxHighlightJson(json) {
+  if (typeof json !== 'string') json = JSON.stringify(json, null, 2);
+  return json
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?)/g, function(match) {
+      if (/:$/.test(match)) {
+        return '<span class="json-key">' + match.replace(/:$/, '') + '</span>:';
+      }
+      return '<span class="json-string">' + match + '</span>';
+    })
+    .replace(/\b(-?\d+\.?\d*([eE][+-]?\d+)?)\b/g, '<span class="json-number">$1</span>')
+    .replace(/\b(true|false)\b/g, '<span class="json-bool">$1</span>')
+    .replace(/\bnull\b/g, '<span class="json-null">null</span>');
+}
+
+function truncateResult(result) {
+  const str = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+  if (str.length <= 5000) return str;
+  return str.slice(0, 5000) + '\n\n... (truncated, ' + str.length.toLocaleString() + ' chars total)';
+}
+
+function addToolCalls(toolCalls) {
+  if (!toolCalls || toolCalls.length === 0) return;
+  const wrapper = document.createElement('div');
+  wrapper.className = 'tool-trace';
+
+  const label = document.createElement('div');
+  label.className = 'tool-trace-label';
+  label.innerHTML = `<span class="trace-line"></span> Tool Calls (${toolCalls.length}) <span class="trace-line"></span>`;
+  wrapper.appendChild(label);
+
+  for (let i = 0; i < toolCalls.length; i++) {
+    const tc = toolCalls[i];
+    const argsStr = Object.entries(tc.args || {})
+      .map(([k, v]) => `${k}="${v}"`)
+      .join(', ');
+
+    const resultCount = tc.result
+      ? (Array.isArray(tc.result) ? `${tc.result.length} results` : '1 result')
+      : '';
+
+    const div = document.createElement('div');
+    div.className = 'tool-call';
+    const callId = `tool-call-${Date.now()}-${i}`;
+    div.id = callId;
+
+    div.innerHTML = `
+      <div class="tool-call-header" onclick="document.getElementById('${callId}').classList.toggle('expanded')">
+        <span class="tool-chevron">&#9654;</span>
+        <span class="tool-icon">&#9889;</span>
+        <span class="tool-name">${tc.tool}</span>
+        <span class="tool-args-summary">${argsStr ? `(${argsStr})` : '()'}</span>
+        <span class="tool-status">&#10003; ${resultCount}</span>
+      </div>
+      <div class="tool-call-body">
+        <div class="tool-call-section">
+          <div class="tool-call-section-label">Arguments</div>
+          <pre>${syntaxHighlightJson(tc.args || {})}</pre>
+        </div>
+        <div class="tool-call-section">
+          <div class="tool-call-section-label">Response</div>
+          <pre>${tc.result ? syntaxHighlightJson(truncateResult(tc.result)) : '<span class="json-null">No result</span>'}</pre>
+        </div>
+      </div>
+    `;
+    wrapper.appendChild(div);
+  }
+
+  chatContainer.appendChild(wrapper);
+  chatContainer.scrollTop = chatContainer.scrollHeight;
+}
+
+function showLoading() {
+  const div = document.createElement('div');
+  div.className = 'loading';
+  div.id = 'loading-indicator';
+  div.innerHTML = `Thinking <span class="dots"><span>.</span><span>.</span><span>.</span></span>`;
+  chatContainer.appendChild(div);
+  chatContainer.scrollTop = chatContainer.scrollHeight;
+}
+
+function hideLoading() {
+  const el = document.getElementById('loading-indicator');
+  if (el) el.remove();
+}
+
+async function sendMessage() {
+  const msg = userInput.value.trim();
+  if (!msg || isLoading) return;
+
+  isLoading = true;
+  sendBtn.disabled = true;
+  userInput.value = '';
+  userInput.style.height = 'auto';
+
+  addMessage('user', msg);
+  showLoading();
+
+  try {
+    const resp = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: msg, history }),
+    });
+
+    hideLoading();
+
+    if (!resp.ok) {
+      const err = await resp.text();
+      addMessage('assistant', `Error: ${err}`);
+      return;
+    }
+
+    const data = await resp.json();
+    addToolCalls(data.tool_calls);
+    addMessage('assistant', data.response);
+
+    history.push({ role: 'user', content: msg });
+    history.push({ role: 'assistant', content: data.response });
+
+    if (history.length > 20) history = history.slice(-20);
+
+  } catch (err) {
+    hideLoading();
+    addMessage('assistant', `Connection error: ${err.message}`);
+  } finally {
+    isLoading = false;
+    sendBtn.disabled = false;
+    userInput.focus();
+  }
+}
+</script>
+</body>
+</html>
